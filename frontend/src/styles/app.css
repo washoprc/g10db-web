@@ -28,8 +28,9 @@ body {
 }
 
 .appShell {
+  /* 幅が max-width を超えても中央寄せにせず、左端を基準に縮める。 */
   max-width: 1600px;
-  margin: 0 auto;
+  margin: 0;
   padding: 2rem 1.25rem 3rem;
 }
 
