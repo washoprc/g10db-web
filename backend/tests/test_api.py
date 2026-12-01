@@ -43,13 +43,18 @@ def testHealth() -> None:
 
 
 def testLatestShots() -> None:
-    """最新ショット検索（クラシック ShowTable パネル付き）。"""
+    """最新ショット検索（クラシック ShowTable パネル付き）。
+
+    最新 N 件は昇順（最古が先頭）で返す。
+    """
     response = client.get("/api/shots/latest?limit=3")
     assert response.status_code == 200
     body = response.json()
     assert body["mode"] == "latest"
     assert body["count"] == 3
-    assert body["items"][0]["shotNo"] is not None
+    shotNos = [item["shotNo"] for item in body["items"]]
+    assert shotNos == [262063, 262064, 262065]
+    assert shotNos == sorted(shotNos)
     assert len(body["groupNames"]) == 25
     assert body["groupNames"][0] == "Main"
     assert body["groupNames"][1] == "Coil"
@@ -73,6 +78,39 @@ def testLatestShots() -> None:
     assert len(dateLine) == 10 and dateLine[4] == "-" and dateLine[7] == "-"
     assert len(timeLine) == 5 and timeLine[2] == ":"
     assert ":" not in timeLine[3:]
+
+
+def testLatestQueryOrdersAscending(monkeypatch) -> None:
+    """最新検索の SQL は最新 N 件を取り、昇順で返す。"""
+    from app.services import shotService
+
+    capturedSql: list[str] = []
+
+    def fakeFetchAll(sql: str, params=None):
+        """SQL を記録し、DB が昇順で返した行を模す。"""
+        capturedSql.append(sql)
+        assert params == (3,)
+        return [
+            {"main__shotno": 10, "main__datetime": "2026-11-18 09:00:00"},
+            {"main__shotno": 11, "main__datetime": "2026-11-18 10:00:00"},
+            {"main__shotno": 12, "main__datetime": "2026-11-18 11:00:00"},
+        ]
+
+    class FakeSettings:
+        """DB 接続パスを通すための最小設定。"""
+
+        useDemo = False
+        maxShotLimit = 30
+
+    monkeypatch.setattr(shotService, "fetchAll", fakeFetchAll)
+    monkeypatch.setattr(shotService, "getSettings", lambda: FakeSettings())
+
+    response = shotService.queryLatest(3)
+    assert [item.shotNo for item in response.items] == [10, 11, 12]
+    sql = capturedSql[0]
+    assert "ORDER BY main__shotno DESC" in sql
+    assert "ORDER BY main__shotno ASC" in sql
+    assert sql.index("ORDER BY main__shotno DESC") < sql.index("ORDER BY main__shotno ASC")
 
 
 def testQueryByDateUsesMainDatetime(monkeypatch) -> None:

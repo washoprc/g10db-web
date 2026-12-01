@@ -229,9 +229,13 @@ def buildDemoShots(
     startShot: int | None = None,
     onDate: date | None = None,
 ) -> list[ShotRow]:
-    """DB が無い環境向けのデモショット。"""
+    """DB が無い環境向けのデモショット。
+
+    latest は新しい順に生成したあと昇順へ並べ替え、最古を先頭にする。
+    番号・日付検索は従来どおり開始番号から昇順。
+    """
     today = date.today()
-    # レガシー画面の先頭ショット番号に合わせる
+    # レガシー画面の最新ショット番号に合わせる
     baseShot = startShot or 262065
     items: list[ShotRow] = []
     for index in range(limit):
@@ -246,6 +250,9 @@ def buildDemoShots(
             shotDate = onDate or today
         raw = buildDemoRecord(shotNo, shotDate, index)
         items.append(normalizeRow(raw))
+    if mode == "latest":
+        # 最新 N 件の表示順は昇順（最古が先頭）
+        items.reverse()
     return items
 
 
@@ -273,7 +280,11 @@ def makeResponse(
 
 
 def queryLatest(limit: int) -> ShotListResponse:
-    """最新ショットを取得する（PHP last.php 相当）。"""
+    """最新ショットを取得する（PHP last.php の対象範囲）。
+
+    ショット番号が大きい最新 N 件を取り、表示は昇順（最古が先頭）にする。
+    内側の DESC + LIMIT で最新 N 件に絞り、外側で ASC に並べ替える。
+    """
     limit = clampLimit(limit)
     settings = getSettings()
     if settings.useDemo:
@@ -282,9 +293,13 @@ def queryLatest(limit: int) -> ShotListResponse:
 
     sql = """
         SELECT *
-        FROM mainview
-        ORDER BY main__shotno DESC
-        LIMIT %s
+        FROM (
+            SELECT *
+            FROM mainview
+            ORDER BY main__shotno DESC
+            LIMIT %s
+        ) AS latest_shots
+        ORDER BY main__shotno ASC
     """
     rows = fetchAll(sql, (limit,))
     items = [normalizeRow(row) for row in rows]
