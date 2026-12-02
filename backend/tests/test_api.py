@@ -89,7 +89,7 @@ def testLatestQueryOrdersAscending(monkeypatch) -> None:
     def fakeFetchAll(sql: str, params=None):
         """SQL を記録し、DB が昇順で返した行を模す。"""
         capturedSql.append(sql)
-        assert params == (3,)
+        assert params == (4, 0)
         return [
             {"main__shotno": 10, "main__datetime": "2026-11-18 09:00:00"},
             {"main__shotno": 11, "main__datetime": "2026-11-18 10:00:00"},
@@ -109,8 +109,13 @@ def testLatestQueryOrdersAscending(monkeypatch) -> None:
     assert [item.shotNo for item in response.items] == [10, 11, 12]
     sql = capturedSql[0]
     assert "ORDER BY main__shotno DESC" in sql
+    assert "OFFSET %s" in sql
     assert "ORDER BY main__shotno ASC" in sql
-    assert sql.index("ORDER BY main__shotno DESC") < sql.index("ORDER BY main__shotno ASC")
+    assert sql.index("ORDER BY main__shotno DESC") < sql.index("OFFSET %s")
+    assert sql.index("OFFSET %s") < sql.index("ORDER BY main__shotno ASC")
+    assert response.offset == 0
+    assert response.limit == 3
+    assert response.hasMore is False
 
 
 def testQueryByDateUsesMainDatetime(monkeypatch) -> None:
@@ -165,6 +170,93 @@ def testByNumberAndDate() -> None:
 
     byYymmdd = client.get("/api/shots/by-date?date=261120&limit=1")
     assert byYymmdd.status_code == 200
+
+
+def testShotPagesStepByLimit() -> None:
+    """前へ / 次へは指定件数ずつページを進める。"""
+    latest = client.get("/api/shots/latest?limit=3&offset=3")
+    assert latest.status_code == 200
+    latestBody = latest.json()
+    assert [item["shotNo"] for item in latestBody["items"]] == [262060, 262061, 262062]
+    assert latestBody["offset"] == 3
+    assert latestBody["limit"] == 3
+    assert latestBody["hasMore"] is True
+
+    byNumber = client.get("/api/shots/by-number?start=100&limit=2&offset=2")
+    assert byNumber.status_code == 200
+    numberBody = byNumber.json()
+    assert [item["shotNo"] for item in numberBody["items"]] == [102, 103]
+    assert numberBody["offset"] == 2
+    assert numberBody["limit"] == 2
+    assert numberBody["hasMore"] is True
+
+    first = client.get("/api/shots/latest?limit=3")
+    assert first.json()["offset"] == 0
+    assert first.json()["hasMore"] is True
+
+    negative = client.get("/api/shots/latest?limit=3&offset=-1")
+    assert negative.status_code == 422
+
+
+def testLatestPageDropsOldestProbe(monkeypatch) -> None:
+    """最新検索は昇順に並んだ余分な最古行を捨て、次ページありとする。"""
+    from app.services import shotService
+
+    def fakeFetchAll(sql: str, params=None):
+        """limit+1 と offset を受け、昇順の 4 行を返す。"""
+        assert "OFFSET %s" in sql
+        assert params == (4, 3)
+        return [
+            {"main__shotno": 7, "main__datetime": "2026-11-18 07:00:00"},
+            {"main__shotno": 8, "main__datetime": "2026-11-18 08:00:00"},
+            {"main__shotno": 9, "main__datetime": "2026-11-18 09:00:00"},
+            {"main__shotno": 10, "main__datetime": "2026-11-18 10:00:00"},
+        ]
+
+    class FakeSettings:
+        """DB 接続パスを通すための最小設定。"""
+
+        useDemo = False
+        maxShotLimit = 30
+
+    monkeypatch.setattr(shotService, "fetchAll", fakeFetchAll)
+    monkeypatch.setattr(shotService, "getSettings", lambda: FakeSettings())
+
+    response = shotService.queryLatest(3, 3)
+    assert [item.shotNo for item in response.items] == [8, 9, 10]
+    assert response.hasMore is True
+    assert response.offset == 3
+    assert response.limit == 3
+
+
+def testByDateOffsetDoesNotFallback(monkeypatch) -> None:
+    """日付検索の 2 ページ目が空でも、最寄り日付へ替えない。"""
+    from datetime import date
+
+    from app.services import shotService
+
+    calls: list[str] = []
+
+    def fakeFetchAll(sql: str, params=None):
+        """日付の本検索だけが呼ばれ、行は無い。"""
+        calls.append(sql)
+        assert params == (date(2026, 11, 20), 11, 10)
+        return []
+
+    class FakeSettings:
+        """DB 接続パスを通すための最小設定。"""
+
+        useDemo = False
+        maxShotLimit = 30
+
+    monkeypatch.setattr(shotService, "fetchAll", fakeFetchAll)
+    monkeypatch.setattr(shotService, "getSettings", lambda: FakeSettings())
+
+    response = shotService.queryByDate(date(2026, 11, 20), 10, 10)
+    assert response.count == 0
+    assert response.closestFallback is False
+    assert response.offset == 10
+    assert len(calls) == 1
 
 
 def testLimitCappedAt30() -> None:
