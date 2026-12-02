@@ -43,7 +43,11 @@ class PanelGroup(BaseModel):
 
 
 class ShotListResponse(BaseModel):
-    """ショット一覧応答。"""
+    """ショット一覧応答。
+
+    offset は先頭から飛ばした件数、limit は指定件数、
+    hasMore は同じ条件で次の件数分が残っているか。
+    """
 
     mode: Literal["latest", "byNumber", "byDate"]
     count: int
@@ -53,6 +57,9 @@ class ShotListResponse(BaseModel):
     demoMode: bool = False
     matchedDate: str | None = None
     closestFallback: bool = False
+    offset: int = 0
+    limit: int = 0
+    hasMore: bool = False
 
 
 WaveformKind = Literal["Ha", "DM", "NL", "VCC"]

@@ -195,6 +195,27 @@ button:disabled {
   font-size: 0.9rem;
 }
 
+.resultsPager {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.resultsPager button {
+  padding: 0.2rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--accent);
+  font-size: 0.85rem;
+}
+
+.resultsPager button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

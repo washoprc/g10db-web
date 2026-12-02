@@ -27,6 +27,12 @@ export type ShotListResponse = {
   demoMode: boolean;
   matchedDate?: string | null;
   closestFallback?: boolean;
+  /** 先頭から飛ばした件数。前へ / 次への現在位置。 */
+  offset: number;
+  /** この検索で指定した件数。ページ移動の幅になる。 */
+  limit: number;
+  /** 同じ条件で次の件数分が残っているか。 */
+  hasMore: boolean;
 };
 
 export type WaveformKind = "Ha" | "DM" | "NL" | "VCC";
@@ -105,25 +111,43 @@ async function fetchJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** 最新ショットを取得する。 */
-export function fetchLatestShots(limit: number): Promise<ShotListResponse> {
-  return fetchJson(`/api/shots/latest?limit=${limit}`);
+/**
+ * 件数とページ位置をクエリ文字列にする。
+ * @param limit 指定件数
+ * @param offset 先頭から飛ばす件数
+ */
+function pageQuery(limit: number, offset: number): string {
+  return `limit=${limit}&offset=${offset}`;
 }
 
-/** ショット番号以降を取得する。 */
+/** 最新ショットを、指定件数ずつ取得する。 */
+export function fetchLatestShots(
+  limit: number,
+  offset = 0,
+): Promise<ShotListResponse> {
+  return fetchJson(`/api/shots/latest?${pageQuery(limit, offset)}`);
+}
+
+/** ショット番号以降を、指定件数ずつ取得する。 */
 export function fetchShotsByNumber(
   start: number,
   limit: number,
+  offset = 0,
 ): Promise<ShotListResponse> {
-  return fetchJson(`/api/shots/by-number?start=${start}&limit=${limit}`);
+  return fetchJson(
+    `/api/shots/by-number?start=${start}&${pageQuery(limit, offset)}`,
+  );
 }
 
-/** 日付でショットを取得する（一致無し時は最寄り日付）。 */
+/** 日付でショットを、指定件数ずつ取得する（一致無し時は最寄り日付）。 */
 export function fetchShotsByDate(
   date: string,
   limit: number,
+  offset = 0,
 ): Promise<ShotListResponse> {
-  return fetchJson(`/api/shots/by-date?date=${encodeURIComponent(date)}&limit=${limit}`);
+  return fetchJson(
+    `/api/shots/by-date?date=${encodeURIComponent(date)}&${pageQuery(limit, offset)}`,
+  );
 }
 
 /**
