@@ -3,15 +3,15 @@
 ShowTable 用に mainview 行をグループ列パネルへ変換する。
 
 主な仕様:
-    前行と同じ値のフィールドはセルに出さない。グループ内の表示が
-    すべて変化なしなら、空欄の "-" ではなく同上記号 "〃" を 1 つ出す。
-    データが無いグループ、または値が消えて空になったグループは "-"。
-    状態 OFF など、値そのものが "-" の表示は変えない。
+    前行と同じ実データだけのグループは同上記号 "〃" を 1 つ出す。
+    データが無い列、状態 OFF の "-"、前行の表示が "-" だった列は
+    次の行も "-" のままにする。 "-" を "〃" に置き換えない。
 
 制限:
     比較相手は同じ検索結果の直前の行だけ。ページ外のショットとは比べない。
     グループ内に変化した項目があるときは、その項目だけを出し、
     変化しない項目へ項目ごとの "〃" は付けない。
+    旧 PHP はテーブル単位で空欄を "〃" にするが、ここでは "-" の継続を優先する。
 """
 
 from __future__ import annotations
@@ -91,8 +91,8 @@ class ViewPanelConverter:
     ) -> PanelGroup:
         """1 グループ分のセル列を組み立てる。
 
-        表示できるセルが無く、かつ前行から変化した項目も無いときは
-        ``〃`` を 1 つ返す。データが無い、または値が消えたときは ``-``。
+        繰り返しているのが実データだけのときは ``〃`` を 1 つ返す。
+        データが無い、値が消えた、または前行の表示が ``-`` のときは ``-``。
 
         Args:
             group: GroupList の 1 グループ。
@@ -150,7 +150,7 @@ class ViewPanelConverter:
             cells.extend(tableCells)
 
         if not cells:
-            # 変化なしだけなら同上。値が消えた、または元から空なら "-"。
+            # 実データの繰り返しだけ同上。空欄や "-" の継続は "-"。
             marker = (
                 SAME_MARKER
                 if hasSameAsPrevious and not hasBecameHidden
@@ -175,53 +175,83 @@ class ViewPanelConverter:
             prevRecord: 直前の行。先頭行では None。
 
         Returns:
-            表示セル。非表示で前行も無いときは None。
-            前行と同じときは ``_sameAsPrevious``。
+            表示セル。非表示、または "-" の継続では None。
+            前行と同じ実データのときは ``_sameAsPrevious``。
             見えていた値が消えたときは ``_becameHidden``。
         """
         fieldName = str(field.get("fieldName") or "")
         value = self._recordValue(tableName, fieldName, record)
-        hideValue = field.get("hideValue")
-        hidden = self._isHideValue(value, hideValue)
+        text = self._renderText(fieldName, value, field)
 
         if prevRecord is not None:
             prevValue = self._recordValue(tableName, fieldName, prevRecord)
-            prevHidden = self._isHideValue(prevValue, hideValue)
-            if hidden and prevHidden:
+            prevText = self._renderText(fieldName, prevValue, field)
+            if text == prevText:
+                # 空欄と OFF の "-" は同上にしない。次の行も "-" のままにする。
+                if text == "" or text == STATUS_OFF:
+                    return None
                 return _sameAsPrevious
-            if hidden:
+            if text == "" and prevText != "":
                 return _becameHidden
-            if self._valuesEqual(value, prevValue):
-                return _sameAsPrevious
-        elif hidden:
+
+        if text == "":
             return None
+        return self._cellFromText(fieldName, value, text)
+
+    def _renderText(
+        self,
+        fieldName: str,
+        value: Any,
+        field: dict[str, Any],
+    ) -> str:
+        """フィールドの表示文字列を返す。出さない値は空文字。
+
+        Args:
+            fieldName: フィールド名。
+            value: レコード上の生の値。
+            field: TableList のフィールド定義。
+
+        Returns:
+            画面に出す文字列。非表示・空は ``""``。状態 OFF は ``-``。
+        """
+        if self._isHideValue(value, field.get("hideValue")):
+            return ""
 
         otherInf = str(field.get("otherInf") or "")
+        if fieldName == "shotno":
+            return str(value)
+        if otherInf == "status":
+            return self._formatStatus(value)
+        if otherInf == "ONOFF":
+            return self._formatOnoff(value)
+        if otherInf == "fg":
+            return self._formatFg(value)
+
+        body = self._formatByType(value, field)
+        if body == "":
+            return ""
+        header = str(field.get("header") or "")
+        footer = str(field.get("footer") or "")
+        return f"{header}{body}{footer}"
+
+    def _cellFromText(self, fieldName: str, value: Any, text: str) -> PanelCell:
+        """表示文字列からセルを作る。ショット番号はリンクにする。
+
+        Args:
+            fieldName: フィールド名。
+            value: レコード上の生の値。ショット番号の解釈に使う。
+            text: 画面に出す文字列。
+
+        Returns:
+            テーブルに積むセル。
+        """
         if fieldName == "shotno":
             try:
                 shotNo = int(value)  # type: ignore[arg-type]
             except (TypeError, ValueError):
                 shotNo = None
-            return PanelCell(text=str(value), isShotLink=True, shotNo=shotNo)
-
-        if otherInf == "status":
-            text = self._formatStatus(value)
-            return PanelCell(text=text, isShotLink=False) if text else None
-
-        if otherInf == "ONOFF":
-            text = self._formatOnoff(value)
-            return PanelCell(text=text, isShotLink=False) if text else None
-
-        if otherInf == "fg":
-            text = self._formatFg(value)
-            return PanelCell(text=text, isShotLink=False) if text else None
-
-        body = self._formatByType(value, field)
-        if body == "":
-            return None
-        header = str(field.get("header") or "")
-        footer = str(field.get("footer") or "")
-        return PanelCell(text=f"{header}{body}{footer}", isShotLink=False)
+            return PanelCell(text=text, isShotLink=True, shotNo=shotNo)
+        return PanelCell(text=text, isShotLink=False)
 
     def _recordValue(
         self,
