@@ -1,6 +1,17 @@
 """PHP DataConverter.php（ViewPanelConverter）のポート。
 
 ShowTable 用に mainview 行をグループ列パネルへ変換する。
+
+主な仕様:
+    前行と同じ値のフィールドはセルに出さない。グループ内の表示が
+    すべて変化なしなら、空欄の "-" ではなく同上記号 "〃" を 1 つ出す。
+    データが無いグループ、または値が消えて空になったグループは "-"。
+    状態 OFF など、値そのものが "-" の表示は変えない。
+
+制限:
+    比較相手は同じ検索結果の直前の行だけ。ページ外のショットとは比べない。
+    グループ内に変化した項目があるときは、その項目だけを出し、
+    変化しない項目へ項目ごとの "〃" は付けない。
 """
 
 from __future__ import annotations
@@ -14,7 +25,28 @@ from app.services.configLoader import loadG10dbGroups, loadG10dbTableMap
 STATUS_OFF = "-"
 STATUS_ON = "○"
 STATUS_PARTIAL = "×"
+# グループに出すデータが無いときの印。
 EMPTY_MARKER = "-"
+# 前行と同じ値で、グループ全体が変化していないときの印（同上）。
+SAME_MARKER = "〃"
+
+
+class _FieldMark:
+    """セルにしないフィールドの理由。画面には出さない内部印。"""
+
+
+class _SameAsPrevious(_FieldMark):
+    """前行と値が同じ。変化なし。"""
+
+
+class _BecameHidden(_FieldMark):
+    """前行では見えていた値が、この行では非表示になった。"""
+
+
+# 変化なし。グループが空なら SAME_MARKER を出す。
+_sameAsPrevious = _SameAsPrevious()
+# 値が消えた。グループが空なら EMPTY_MARKER のまま。
+_becameHidden = _BecameHidden()
 
 
 class ViewPanelConverter:
@@ -57,10 +89,24 @@ class ViewPanelConverter:
         record: dict[str, Any],
         prevRecord: dict[str, Any] | None,
     ) -> PanelGroup:
-        """1 グループ分のセル列を組み立てる。"""
+        """1 グループ分のセル列を組み立てる。
+
+        表示できるセルが無く、かつ前行から変化した項目も無いときは
+        ``〃`` を 1 つ返す。データが無い、または値が消えたときは ``-``。
+
+        Args:
+            group: GroupList の 1 グループ。
+            record: この行の mainview レコード。
+            prevRecord: 直前の行。先頭行では None。
+
+        Returns:
+            グループ列に積むセル。
+        """
         groupName = str(group.get("groupName") or "")
         isCommentGroup = groupName == "Comment"
         cells: list[PanelCell] = []
+        hasSameAsPrevious = False
+        hasBecameHidden = False
 
         tables = group.get("tables") or []
         if not isinstance(tables, list):
@@ -90,6 +136,12 @@ class ViewPanelConverter:
                     continue
 
                 cell = self.getFormatedString(tableName, field, record, prevRecord)
+                if cell is _sameAsPrevious:
+                    hasSameAsPrevious = True
+                    continue
+                if cell is _becameHidden:
+                    hasBecameHidden = True
+                    continue
                 if cell is not None:
                     tableCells.append(cell)
 
@@ -98,7 +150,13 @@ class ViewPanelConverter:
             cells.extend(tableCells)
 
         if not cells:
-            cells.append(PanelCell(text=EMPTY_MARKER, isShotLink=False))
+            # 変化なしだけなら同上。値が消えた、または元から空なら "-"。
+            marker = (
+                SAME_MARKER
+                if hasSameAsPrevious and not hasBecameHidden
+                else EMPTY_MARKER
+            )
+            cells.append(PanelCell(text=marker, isShotLink=False))
         return PanelGroup(cells=cells)
 
     def getFormatedString(
@@ -107,30 +165,36 @@ class ViewPanelConverter:
         field: dict[str, Any],
         record: dict[str, Any],
         prevRecord: dict[str, Any] | None,
-    ) -> PanelCell | None:
-        """フィールド 1 つを表示用セルに整形する。非表示なら None。"""
-        fieldName = str(field.get("fieldName") or "")
-        fullKey = f"{tableName}__{fieldName}"
-        value = record.get(fullKey)
-        if value is None and fieldName == "datetime":
-            # date + time を結合（デモ／一部ビュー向け）
-            datePart = record.get("main__date")
-            timePart = record.get("main__time")
-            if datePart is not None or timePart is not None:
-                value = f"{datePart or ''} {timePart or ''}".strip()
+    ) -> PanelCell | _FieldMark | None:
+        """フィールド 1 つを表示用セルに整形する。
 
-        if self._isHideValue(value, field.get("hideValue")):
-            return None
+        Args:
+            tableName: テーブル名。
+            field: TableList のフィールド定義。
+            record: この行の mainview レコード。
+            prevRecord: 直前の行。先頭行では None。
+
+        Returns:
+            表示セル。非表示で前行も無いときは None。
+            前行と同じときは ``_sameAsPrevious``。
+            見えていた値が消えたときは ``_becameHidden``。
+        """
+        fieldName = str(field.get("fieldName") or "")
+        value = self._recordValue(tableName, fieldName, record)
+        hideValue = field.get("hideValue")
+        hidden = self._isHideValue(value, hideValue)
 
         if prevRecord is not None:
-            prevValue = prevRecord.get(fullKey)
-            if prevValue is None and fieldName == "datetime":
-                datePart = prevRecord.get("main__date")
-                timePart = prevRecord.get("main__time")
-                if datePart is not None or timePart is not None:
-                    prevValue = f"{datePart or ''} {timePart or ''}".strip()
+            prevValue = self._recordValue(tableName, fieldName, prevRecord)
+            prevHidden = self._isHideValue(prevValue, hideValue)
+            if hidden and prevHidden:
+                return _sameAsPrevious
+            if hidden:
+                return _becameHidden
             if self._valuesEqual(value, prevValue):
-                return None
+                return _sameAsPrevious
+        elif hidden:
+            return None
 
         otherInf = str(field.get("otherInf") or "")
         if fieldName == "shotno":
@@ -158,6 +222,34 @@ class ViewPanelConverter:
         header = str(field.get("header") or "")
         footer = str(field.get("footer") or "")
         return PanelCell(text=f"{header}{body}{footer}", isShotLink=False)
+
+    def _recordValue(
+        self,
+        tableName: str,
+        fieldName: str,
+        record: dict[str, Any],
+    ) -> Any:
+        """レコードからフィールド値を取る。
+
+        datetime 列が無く date と time があるときは、それらを空白で結ぶ。
+
+        Args:
+            tableName: テーブル名。
+            fieldName: フィールド名。
+            record: mainview の 1 行。
+
+        Returns:
+            生の値。datetime の代替があるときは ``YYYY-MM-DD HH:MM:SS`` 相当。
+            どちらも無ければ None。
+        """
+        fullKey = f"{tableName}__{fieldName}"
+        value = record.get(fullKey)
+        if value is None and fieldName == "datetime":
+            datePart = record.get("main__date")
+            timePart = record.get("main__time")
+            if datePart is not None or timePart is not None:
+                return f"{datePart or ''} {timePart or ''}".strip()
+        return value
 
     def _formatStatus(self, value: Any) -> str:
         try:
