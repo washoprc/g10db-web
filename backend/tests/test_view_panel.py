@@ -1,7 +1,7 @@
 """ShowTable パネルの変化なし表示。
 
-前行と同じ値のグループは "-" ではなく "〃" にする。
-データが無いグループと、値が OFF になって付く "-" は残す。
+前行と同じ実データだけのグループは "〃" にする。
+データが無い列と、前行の表示が "-" の列は "-" のままにする。
 """
 
 from app.services.viewPanel import EMPTY_MARKER, SAME_MARKER, ViewPanelConverter
@@ -96,11 +96,11 @@ def testFirstEmptyGroupStaysDash() -> None:
     assert _texts(converter, empty, None) == [EMPTY_MARKER]
 
 
-def testStillEmptyGroupShowsDitto() -> None:
-    """空のまま変化しないグループは同上にする。"""
+def testStillEmptyGroupStaysDash() -> None:
+    """空のまま変化しないグループは、同上にせず空欄のまま。"""
     converter = _coilConverter()
     empty = {"coil__cr": 0.0, "coil__rt": 0.0}
-    assert _texts(converter, empty, empty) == [SAME_MARKER]
+    assert _texts(converter, empty, empty) == [EMPTY_MARKER]
 
 
 def testClearedGroupStaysDash() -> None:
@@ -111,11 +111,19 @@ def testClearedGroupStaysDash() -> None:
     assert _texts(converter, cleared, previous) == [EMPTY_MARKER]
 
 
-def testUnchangedStatusOffShowsDitto() -> None:
-    """OFF のまま変化しない状態は、OFF 記号ではなく同上にする。"""
+def testUnchangedStatusOffStaysDash() -> None:
+    """OFF の "-" が続くときは、同上にせず "-" のままにする。"""
     converter = _statusConverter()
     off = {"pg__status": 0}
-    assert _texts(converter, off, off) == [SAME_MARKER]
+    assert _texts(converter, off, None) == [EMPTY_MARKER]
+    assert _texts(converter, off, off) == [EMPTY_MARKER]
+
+
+def testUnchangedStatusOnShowsDitto() -> None:
+    """ON のまま変化しない状態は同上にする。"""
+    converter = _statusConverter()
+    on = {"pg__status": 1}
+    assert _texts(converter, on, on) == [SAME_MARKER]
 
 
 def testStatusTurnedOffStaysDash() -> None:
